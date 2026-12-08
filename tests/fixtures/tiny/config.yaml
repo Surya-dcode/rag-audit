@@ -1,0 +1,15 @@
+name: tiny
+corpus: .
+chunking: {strategy: fixed, size: 24, overlap: 4, prepend_title: true}
+retrievers:
+  - {name: bm25, type: bm25}
+  - {name: hash, type: dense, model: "hashing:256"}
+  - {name: hybrid, type: hybrid, of: [bm25, hash]}
+  - {name: hybrid-rerank, type: rerank, base: hybrid, model: lexical, candidates: 5}
+depth: 10
+ks: [1, 3, 5]
+budgets: [32, 64, 128, 256]
+latency_budgets_ms: [3000]
+answer: {provider: fake, token_budget: 128, seed: 1, inject_rate: 0.5}
+grounding: {nli_model: stub}
+bootstrap: {resamples: 200, seed: 0}

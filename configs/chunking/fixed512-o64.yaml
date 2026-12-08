@@ -1,0 +1,17 @@
+# Chunking variant: same retrievers as the main run, no answer stage.
+name: fixed512-o64
+corpus: ../../corpus/fernhill
+chunking: {strategy: fixed, size: 512, overlap: 64}
+retrievers:
+  - {name: bm25, type: bm25}
+  - name: bge-small
+    type: dense
+    model: BAAI/bge-small-en-v1.5
+    query_prefix: "Represent this sentence for searching relevant passages: "
+  - {name: hybrid, type: hybrid, of: [bm25, bge-small], rrf_k: 60}
+  - {name: hybrid-rerank, type: rerank, base: hybrid, model: cross-encoder/ms-marco-MiniLM-L-6-v2, candidates: 30}
+baseline: bm25
+primary: hybrid-rerank
+answer: {provider: none}
+llm_estimate: {prefill_tokens_per_s: 1500, decode_tokens_per_s: 60, overhead_ms: 400, output_tokens: 120, price_in_per_mtok: 1.0, price_out_per_mtok: 4.0}
+latency_budgets_ms: [3000, 3500, 4000, 6000]

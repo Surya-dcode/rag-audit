@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/Surya-dcode/rag-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/Surya-dcode/rag-audit/actions/workflows/ci.yml)
 
-`rag-audit` measures each stage of a retrieval-augmented generation (RAG) pipeline on its own: how the documents are chunked, how well each retriever ranks the right passage, how much of the right text fits in the context you send, and whether each sentence of the answer is supported by that context. From that it assigns each bad answer to the stage where it went wrong. Everything runs locally with no API keys: BM25, small embedding models, a cross-encoder reranker, an NLI model for the grounding check, and a fake answer provider.
+When a retrieval-augmented generation (RAG) pipeline gives a bad answer, grading that answer can't tell you which stage caused it. `rag-audit` measures each stage on its own: how the documents are chunked, how well each retriever ranks the right passage, how much of the right text fits in the context you send, and whether each sentence of the answer is supported by that context. It then assigns each bad answer to the stage where it went wrong.
 
-It ships with a test corpus (a 150-article help center for a made-up product) and 160 labeled questions, so the tables below can be reproduced on a laptop.
+Everything runs locally with no API keys, using BM25, small embedding models, a cross-encoder reranker, an NLI model for the grounding check, and a fake answer provider. The repo ships with a test corpus (a 150-article help center for a made-up product) and 160 labeled questions, so you can reproduce the tables below on a laptop.
 
 ## The problem
 
-When a support assistant gives a wrong answer, the usual fix is to edit the prompt or try another model. In many of those cases the model never saw the answer. The passage that answers the question:
+When a support assistant gives a wrong answer, the usual fix is to edit the prompt or try another model. In many of those cases the model never saw the answer, because the passage that answers the question:
 
 - was never retrieved, because the customer used different words than the article;
 - was retrieved at rank 9 and cut off, because only 1,000 tokens of context are sent;
@@ -21,14 +21,14 @@ It does not compare LLMs. For choosing a model on quality, latency and cost, see
 
 ## The design
 
-Gold passages are character spans. Each labeled question names one or two evidence quotes copied verbatim from an article. The loader finds each quote and stores its character offsets. Every chunk is also a character range of an article, so for any chunking strategy the tool can say whether a chunk holds the whole answer, part of it, or none of it. Changing the chunker never requires relabeling.
+Gold passages are stored as character spans. Each labeled question names one or two evidence quotes copied verbatim from an article, and the loader finds each quote and stores its character offsets. Every chunk is also a character range of an article, so for any chunking strategy the tool can say whether a chunk holds the whole answer, part of it, or none of it. That means changing the chunker never requires relabeling.
 
-A run has five stages. `rag-audit run --config configs/hybrid.yaml` does the following:
+A run (`rag-audit run --config configs/hybrid.yaml`) has five stages:
 
 1. Chunking audit. Splits the corpus with the configured strategy (`fixed` token windows with overlap, `heading` sections, or `sentence` windows) and reports the answer-split rate: the share of gold spans that no single chunk contains whole.
 2. Retrieval audit. Runs each retriever on every question, one query at a time, and records recall@k, MRR, nDCG@10 and per-query latency. Retrievers are `bm25`, `dense` (any sentence-transformers model), `hybrid` (reciprocal rank fusion of earlier retrievers) and `rerank` (a cross-encoder over the top N of an earlier retriever). For each question it keeps the rank of every gold span and the chunks ranked above it. Each retriever is compared with a baseline by paired bootstrap, so a one-question gain shows up as noise.
 3. Context budget. For budgets from 128 to 8,192 tokens, packs chunks in rank order until the budget is full and measures evidence recall: the share of gold spans fully inside the context. It finds the knee of each curve and estimates end-to-end latency and cost as measured retrieval latency plus an LLM stage computed from throughput and price parameters you set.
-4. Grounding check. Produces an answer for each question, then checks each sentence against the context it was given: word overlap with the best chunk, whether every number in the sentence appears in the context, and the best entailment probability from a local NLI cross-encoder (`cross-encoder/nli-deberta-v3-small`). Answers to unanswerable questions that don't say "not in the docs" are flagged. The default answer provider is a fake that injects unsupported sentences at a known rate (changed numbers, invented claims, facts from unrelated articles) and records the true label of each sentence, so the checker's own precision and recall get measured too.
+4. Grounding check. Produces an answer for each question, then checks each sentence against the context it was given: word overlap with the best chunk, whether every number in the sentence appears in the context, and the best entailment probability from a local NLI cross-encoder (`cross-encoder/nli-deberta-v3-small`). Answers to unanswerable questions that don't say "not in the docs" are flagged. The default answer provider is a fake that injects unsupported sentences at a known rate (changed numbers, invented claims, facts from unrelated articles) and records the true label of each sentence, so the checker's own precision and recall are measured too.
 5. Failure stage per question. Each question gets the first stage where it failed: `retrieval` (gold span not in the top 50), `chunking` (gold span split and incomplete in the context), `ranking` (retrieved, but below what fit in the budget), `generation` (the evidence was in context but the answer was flagged), or `ok`.
 
 `rag-audit report` turns one or more runs into `report.md` and `report.json`: the per-stage tables, the best config at each latency budget, and the 10 worst questions with their failure stage. `rag-audit compare runA runB` runs a paired bootstrap between two runs, or two retrievers of one run, on every retrieval metric.
@@ -100,7 +100,7 @@ On this corpus:
 
 ### Chunking
 
-The same four retrievers were run on each chunking; the table shows the reranked hybrid. Recall@5 favours large chunks (five 300-token chunks hold more text than five 80-token ones), so the fairer column is evidence recall with the same 1,024 tokens of context.
+The same four retrievers were run on each chunking strategy; the table shows the reranked hybrid. Recall@5 favours large chunks (five 300-token chunks hold more text than five 80-token ones), so the fairer column is evidence recall with the same 1,024 tokens of context.
 
 | Chunking | Chunks | Mean tokens | Answer-split rate | Recall@5 | Evidence recall in 1,024 tokens |
 |---|---|---|---|---|---|
@@ -114,13 +114,13 @@ The same four retrievers were run on each chunking; the table shows the reranked
 | heading sections (max 256), title embedded | 716 | 81 | 0.0% | 90.4% | 91.9% |
 | heading sections, title not embedded | 716 | 81 | 0.0% | 86.2% | 90.4% |
 
-- Without overlap, fixed 128-token chunks split 13% of the gold answers. A 16-token overlap brings that to 4%.
+- Without overlap, fixed 128-token chunks split 13% of the gold answers. A 16-token overlap brings that down to 4%.
 - The 512-token chunks have the best recall@5 and nearly the worst evidence recall at 1,024 tokens, because only two or three of them fit.
 - Prepending the article title to each chunk before embedding raised recall@5 from 86.2% to 90.4%.
 
 ### Context budget
 
-Evidence recall in the context sent, by token budget, with heading chunks. Mean tokens actually used are in parentheses.
+This table shows evidence recall in the context sent at each token budget, using heading chunks. Mean tokens actually used are in parentheses.
 
 | Token budget | BM25 | MiniLM | bge-small | bge-small + rerank |
 |---|---|---|---|---|
@@ -132,7 +132,7 @@ Evidence recall in the context sent, by token budget, with heading chunks. Mean 
 
 The knee (Kneedle on a log2 budget axis) is at 512 tokens for every dense retriever and at 2,048 for BM25. Past 1,024 tokens, each doubling of the context buys the dense retrievers 1 to 3 points of recall.
 
-Best config at each latency budget, across all 10 runs. Retrieval latency is measured. **The LLM stage is an estimate** from placeholder parameters in the config: 400 ms overhead, 1,500 prompt tokens/s, 60 output tokens/s, 120 output tokens, and prices of 1.0 and 4.0 units per 1M input and output tokens. Replace them with your own model's numbers.
+The next table picks the best config at each latency budget across all 10 runs. Retrieval latency is measured, but the LLM stage is only an estimate, built from placeholder parameters in the config: 400 ms overhead, 1,500 prompt tokens/s, 60 output tokens/s, 120 output tokens, and prices of 1.0 and 4.0 units per 1M input and output tokens. Replace them with your own model's numbers.
 
 | Latency budget | Best config | Token budget | Evidence recall | Est. latency | Est. cost / 1k queries |
 |---|---|---|---|---|---|
@@ -145,7 +145,7 @@ Under this cost model the reranker pays off only when the budget forces a small 
 
 ### Grounding check
 
-Fake-provider answers over the reranked context (1,024 tokens). Half of the answers whose evidence was in the context got one injected unsupported sentence. That gives 68 unsupported and 141 supported sentences. Positive class = unsupported sentence.
+These are fake-provider answers over the reranked context (1,024 tokens). Half of the answers whose evidence was in the context got one injected unsupported sentence, which gives 68 unsupported and 141 supported sentences. The positive class is an unsupported sentence.
 
 | Rule | Precision | Recall | F1 |
 |---|---|---|---|
@@ -160,7 +160,7 @@ Fake-provider answers over the reranked context (1,024 tokens). Half of the answ
 
 ### Where questions fail
 
-With answers built from the reranked hybrid at 1,024 tokens, 6 answerable questions fail at retrieval (gold span not in the top 50), 9 at ranking (gold span at ranks 11 to 43, below what fit) and none at chunking. Three from the worst-10 list:
+With answers built from the reranked hybrid at 1,024 tokens, 6 answerable questions fail at retrieval (gold span not in the top 50), 9 at ranking (gold span at ranks 11 to 43, below what fit) and none at chunking. Here are three from the worst-10 list:
 
 | Question | Stage | Detail |
 |---|---|---|
@@ -224,7 +224,7 @@ CI runs the same commands on Python 3.11 and 3.12.
 ## Limits
 
 - The corpus and questions were written for this repo in one process, and only a sample was checked by hand. Questions lean towards facts stated in a single sentence. See [corpus/fernhill/README.md](corpus/fernhill/README.md).
-- 130 answerable questions give wide intervals. One question is 0.8 points of recall, and many differences in the tables are within noise. Read the intervals before the point estimates.
+- With 130 answerable questions the intervals are wide: one question is worth 0.8 points of recall, and many differences in the tables are within noise. Read the intervals before the point estimates.
 - A fact stated in two articles is labeled in only one, so retrieving the other counts as a miss.
 - LLM latency and cost come from a throughput model with placeholder numbers. Retrieval latency was measured on a shared, busy laptop.
 - The fake provider's errors are synthetic. A real model's unsupported sentences are subtler, so the checker's recall here is an upper bound. The reference answers used as supported sentences are assumed to be faithful to their quotes.
